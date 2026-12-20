@@ -10,10 +10,11 @@ reference server, and run a small decision-routed swarm on top of it.
 | `scripts/generate_golden.py` | Runs the 25 cases on a **reference** server, writes `golden_parity.json` |
 | `scripts/verify_parity.py` | Replays the golden on **REXL3**, reports probability delta, argmax match, p50/p95 |
 | `scripts/decision_regression_gate.py` | Golden replay plus the router prompt suite, with the same strict golden defaults as `verify_parity.py` |
+| `scripts/make_decision_rows.py` | Calibration-row builder; needs `tokenizers` and a required `--model` path (see `CALIBRATION.md`) |
 | `swarm_orchestrator.py` | Router + confidence gate + output judge on `/v1/decisions`, workers on `/v1/chat/completions` |
 
 These files are Python standard library only. No venv, no `pip install`. Building EXL3 calibration rows is a separate
-purpose and is not part of this harness.
+purpose: see `CALIBRATION.md` and `scripts/make_decision_rows.py` on the calibration-rows branch.
 
 ## Status: read this first
 
