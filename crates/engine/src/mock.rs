@@ -424,6 +424,10 @@ pub struct MockBackend {
     /// The decision geometry/readouts admitted per slot, and the selected rows of the one that finished.
     decisions: std::collections::BTreeMap<usize, crate::score::DecisionScore>,
     decision_rows: std::collections::BTreeMap<usize, Vec<Vec<f32>>>,
+    /// Drop the last decision row (`Backend::take_decision_rows`) so the engine's count check can be tested.
+    short_decision_rows: bool,
+    /// Put a NaN in the first decision row so the engine's finite-value check can be tested.
+    nan_decision_rows: bool,
     /// Serve the readout but not last-row scoring.
     readout_only: bool,
     /// Answer a readout the two-node way: full rows in ONE backend-wide vector (`Backend::take_score_rows`, kept because the
@@ -492,6 +496,8 @@ impl MockBackend {
             records: Default::default(),
             decisions: Default::default(),
             decision_rows: Default::default(),
+            short_decision_rows: false,
+            nan_decision_rows: false,
             readout_only: false,
             full_rows: false,
             last_step_full: Vec::new(),
@@ -542,6 +548,16 @@ impl MockBackend {
     /// Refuse the readout by name, as a build whose prefill chunk is below one 64-row tile does (`Backend::score_rows_refusal`).
     pub fn with_small_chunk_refusal(mut self) -> Self {
         self.small_chunk_refusal = true;
+        self
+    }
+    /// Return one fewer decision row than the request asked for.
+    pub fn with_short_decision_rows(mut self) -> Self {
+        self.short_decision_rows = true;
+        self
+    }
+    /// Return a non-finite value in the first decision row.
+    pub fn with_nan_decision_rows(mut self) -> Self {
+        self.nan_decision_rows = true;
         self
     }
 
@@ -1013,7 +1029,18 @@ impl Backend for MockBackend {
         self.decisions.insert(slot, decision.clone());
     }
     fn take_decision_rows(&mut self, slot: usize) -> Vec<Vec<f32>> {
-        self.decision_rows.remove(&slot).unwrap_or_default()
+        let mut rows = self.decision_rows.remove(&slot).unwrap_or_default();
+        if self.short_decision_rows {
+            rows.pop();
+        }
+        if self.nan_decision_rows {
+            if let Some(row) = rows.first_mut() {
+                if let Some(v) = row.first_mut() {
+                    *v = f32::NAN;
+                }
+            }
+        }
+        rows
     }
     fn take_score_records(&mut self, slot: usize) -> Option<crate::score::RowRecords> {
         // the entry goes with the take, which is what keeps a two-node readout's rows alive across the release
@@ -1037,7 +1064,17 @@ impl Backend for MockBackend {
         if self.glm.is_some() || (self.readout_only && !self.records.contains_key(&slot)) {
             return Err(crate::score::unsupported_backend());
         }
+        let decision = self.decisions.contains_key(&slot);
+        if decision && (done != 0 || self.deadline_rows.is_some()) {
+            return Err(BackendError::refused("a decision read is one complete slice"));
+        }
+        // A decision read ignores the mock's slice size so the engine can complete it as one uncapped slice.
+        let saved_slice = self.slice;
+        if decision {
+            self.slice = None;
+        }
         let c = self.prefill_slice_cuts(slot, prompt, &[], done, 1, cuts);
+        self.slice = saved_slice;
         if let Some(e) = self.take_error() {
             for h in c.captured {
                 self.prefix_release(h.handle);
@@ -1120,6 +1157,7 @@ impl Backend for MockBackend {
         done: usize,
         candidates: usize,
     ) -> crate::PrefillStep {
+        assert!(!self.decisions.contains_key(&slot), "slot {slot}: decision geometry leaked into a generation prefill");
         self.prefill_slice_cuts(slot, prompt, images, done, candidates, &[]).step
     }
     fn prefill_slice_cuts(
@@ -1419,6 +1457,8 @@ impl Backend for MockBackend {
         }
         self.forget_full_rows();
         self.records.remove(&slot);
+        self.decisions.remove(&slot);
+        self.decision_rows.remove(&slot);
         self.prefill_full.remove(&slot);
         // the draft's ring is not cleared: the next owner of the slot finds the previous one's keys, as on the GPU
         self.clear_slot(slot);

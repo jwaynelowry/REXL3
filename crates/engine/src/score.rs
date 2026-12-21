@@ -110,7 +110,8 @@ impl DecisionScore {
             return Err("decision readout positions must be distinct and ascending".into());
         }
         if let DecisionAttention::Packed { layout } = &self.attention {
-            if layout.len() < 2 || layout.contains(&0) || layout.iter().sum::<usize>() != prompt_len {
+            let covered = layout.iter().try_fold(0usize, |acc, &n| acc.checked_add(n));
+            if layout.len() < 2 || layout.contains(&0) || covered != Some(prompt_len) {
                 return Err("a packed decision layout needs positive lengths covering the prompt".into());
             }
             let mut at = layout[0];
@@ -188,6 +189,10 @@ impl<B: Backend> Engine<B> {
 
     /// Validate a bidirectional decision prefill without requiring the causal last-row scoring capability.
     pub fn decision_score_validate(&self, req: &ScoreRequest, decision: &DecisionScore) -> Result<(), SubmitError> {
+        // Capability comes first, matching `score_validate`: an unsupported family answers with the capability refusal.
+        if !self.backend.decision_score_supported() {
+            return Err(unsupported());
+        }
         if req.all_rows {
             return Err(SubmitError::Invalid("a decision score uses its own compact readout, not all_rows".into()));
         }
@@ -195,9 +200,6 @@ impl<B: Backend> Engine<B> {
             return Err(SubmitError::Invalid(
                 "a decision score cannot use the prefix cache: its bidirectional state is not a causal prefix".into(),
             ));
-        }
-        if !self.backend.decision_score_supported() {
-            return Err(unsupported());
         }
         decision.validate(req.prompt.len()).map_err(|m| SubmitError::Invalid(format!("invalid decision score request: {m}")))?;
         self.score_shape_validate(req)

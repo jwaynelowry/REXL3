@@ -1756,3 +1756,62 @@ fn route(engine: &mut dyn ServeEngine, lp: &mut Loop, m: &Metrics) {
     let _ = engine.take_events();
     let _ = engine.take_outputs();
 }
+
+#[cfg(test)]
+mod decision_runtime_tests {
+    use super::*;
+    use gb_engine::mock::{Fault, MockBackend};
+    use gb_engine::score::{DecisionAttention, DecisionScore};
+    use gb_engine::{Engine, EngineConfig, NoDrafts};
+    use gb_sched::{Admission, CostModel, ModelMemory};
+
+    fn engine() -> Engine<MockBackend> {
+        Engine::new(
+            MockBackend::new(256, 2, Fault::None),
+            Admission::new(
+                4096,
+                0,
+                ModelMemory { weights_bytes: 0, kv_bytes_per_token: 1, state_bytes_per_slot: 0, activation_reserve: 0 },
+                2,
+            )
+            .unwrap()
+            .with_max_context(256),
+            EngineConfig { max_rows: 64, max_drafts: 7, cost: CostModel::from_table(vec![(1, 1.0), (64, 2.0)]), drafting: false },
+            Box::new(|| Box::new(NoDrafts)),
+        )
+    }
+
+    /// Drive a decision through `score_job` → `enqueue_score` → `admit` on a mock engine that reports the capability.
+    #[tokio::test]
+    async fn a_decision_score_runs_through_score_job_enqueue_and_admit() {
+        let (handle, thread) = spawn_cfg(engine, RuntimeConfig::default());
+        for _ in 0..2000 {
+            if handle.metrics.state() == State::Ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(handle.metrics.state(), State::Ready, "the engine never became ready");
+        assert!(handle.decision_score_supported());
+        let prompt: Vec<u32> = (0..7u32).map(|i| (i * 19 + 3) % 256).collect();
+        let decision =
+            DecisionScore { attention: DecisionAttention::Packed { layout: vec![3, 2, 2] }, readout_positions: vec![4, 6] };
+        let (_guard, rx) = handle
+            .decision_score_with_timeout(
+                ScoreRequest { prompt, cache: false, all_rows: false },
+                decision,
+                Duration::from_secs(30),
+            )
+            .await
+            .expect("score_job queued the decision");
+        let scored = tokio::time::timeout(Duration::from_secs(30), rx)
+            .await
+            .expect("the admitted decision finished")
+            .expect("the score channel stayed open")
+            .expect("the decision succeeded");
+        assert_eq!(scored.decision_rows.len(), 2);
+        assert_eq!(handle.metrics.decisions_admitted.load(Ordering::Relaxed), 1);
+        handle.shutdown();
+        thread.join().unwrap();
+    }
+}

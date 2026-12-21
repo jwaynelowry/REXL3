@@ -363,11 +363,12 @@ pub trait Backend {
     }
     /// A decision score was admitted into `slot`. A decision read is one complete slice: the backend keeps the
     /// attention geometry and readout positions for that single prefill of the whole prompt, and must refuse a
-    /// sliced read (`done != 0` or a prefill row limit). The default ignores it (and `decision_score_supported`
-    /// stays false).
+    /// sliced read (`done != 0` or a prefill row limit). Decision geometry ends at [`Backend::release`] of `slot`.
+    /// The default ignores it (and `decision_score_supported` stays false).
     fn decision_begin(&mut self, _slot: usize, _decision: &score::DecisionScore) {}
     /// The full-vocabulary rows of the decision readout `slot` just finished, in its position order. Read once at
-    /// completion, before the slot is released; the default has none.
+    /// completion, before the slot is released; the default has none. The engine checks that the count equals the
+    /// request's readout positions and that each row has [`Backend::vocab_size`] finite values.
     fn take_decision_rows(&mut self, _slot: usize) -> Vec<Vec<f32>> {
         Vec::new()
     }
@@ -2066,7 +2067,28 @@ impl<B: Backend> Engine<B> {
                 self.prefix_commit(c);
             }
             let records = self.backend.take_score_records(p.slot);
-            let decision_rows = if p.decision.is_some() { self.backend.take_decision_rows(p.slot) } else { Vec::new() };
+            let decision_rows = if let Some(decision) = p.decision.as_ref() {
+                let rows = self.backend.take_decision_rows(p.slot);
+                let vocab = self.backend.vocab_size();
+                let valid = rows.len() == decision.readout_positions.len()
+                    && rows.iter().all(|r| r.len() == vocab && r.iter().all(|v| v.is_finite()));
+                if !valid {
+                    let bad = rows
+                        .iter()
+                        .enumerate()
+                        .find_map(|(i, r)| (r.len() != vocab || r.iter().any(|v| !v.is_finite())).then_some(i));
+                    eprintln!(
+                        "rexl3 level=warn event=decision_rows_invalid got={} want={} vocab={vocab} first_bad_row={bad:?}",
+                        rows.len(),
+                        decision.readout_positions.len()
+                    );
+                    self.fail_seq(p.slot, p.id, Failure::Backend("invalid decision readout rows".into()));
+                    return;
+                }
+                rows
+            } else {
+                Vec::new()
+            };
             self.free_slot(p.slot);
             let logits_rows = self.backend.take_score_rows();
             self.scores.push((
@@ -2275,19 +2297,25 @@ impl<B: Backend> Engine<B> {
         // retain the one-slice fairness guard; urgent teardown stays fail-closed.
         let mixed_score = self.prefilling.iter().any(|p| p.full_row)
             && (!self.active.is_empty() || self.prefilling.iter().any(|p| !p.full_row));
+        // A decision read is one complete slice: keep it out of the row-capped step even when another request is active.
+        let next_decision = self.choose_prefill().is_some_and(|at| self.prefilling.get(at).is_some_and(|p| p.decision.is_some()));
         // While streams decode, the prefill a step adds is capped by their load ([`decode_row_cap`], read before this step's decode round):
         // the backend cuts its slices to the cap when it can, and the step's row budget is the cap either way.
         let decode_cap = if self.prefilling.is_empty() { None } else { self.decode_row_cap_now() };
         let urgent_cap = (urgent || mixed_score).then_some(128);
-        let slice_cap = match (urgent_cap, decode_cap) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        let slice_cap = if next_decision {
+            None
+        } else {
+            match (urgent_cap, decode_cap) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
         };
         let answer = slice_cap.map(|rows| self.backend.set_prefill_row_limit(Some(rows)));
         let limited = answer.is_some_and(RowLimit::applied);
-        if urgent && !limited {
+        if urgent && !limited && !next_decision {
             // Nothing is stepped, decode rounds included, until the deadline passes: the refusal is unchanged, and is now counted and
-            // said once (it was silent).
+            // said once (it was silent). A decision read is uncapped on purpose, so it is not this refusal.
             let why = match answer {
                 Some(RowLimit::Unsupported(why)) => why,
                 _ => "no cap was asked",
