@@ -122,6 +122,11 @@ impl<O: TrunkOps> Backend for DecisionBackend<O> {
         true
     }
 
+    /// A read is one forward over buffers and rotary tables sized at boot, so their row count is the single-call cap.
+    fn decision_max_rows(&self) -> Option<usize> {
+        Some(self.max_rows)
+    }
+
     fn score_begin(&mut self, slot: usize, _all_rows: bool) {
         self.pending.remove(&slot);
         self.rows.remove(&slot);
@@ -357,13 +362,15 @@ mod tests {
         assert!(e.score_submit(ScoreRequest { prompt: vec![1; 4], cache: false, all_rows: false }).is_err());
         assert!(e.score_submit(ScoreRequest { prompt: vec![1; 4], cache: false, all_rows: true }).is_err());
         assert_eq!(e.admission().available(), before);
-        // a read longer than the server was started for fails that request alone, and the engine goes on
-        let long = vec![1u32; 65];
-        let id = e
-            .decision_score_submit(ScoreRequest { prompt: long, cache: false, all_rows: false }, DecisionScore::full(65))
-            .unwrap();
-        drive(&mut e);
-        assert!(!e.take_scores().iter().any(|(i, _)| *i == id), "the over-long read has no score");
+        // a read longer than the server was started for is refused before a slot or KV is reserved, and the engine goes on
+        assert_eq!(e.backend.decision_max_rows(), Some(64));
+        let long = ScoreRequest { prompt: vec![1u32; 65], cache: false, all_rows: false };
+        let err = e.decision_score_submit(long, DecisionScore::full(65)).unwrap_err();
+        assert!(format!("{err}").contains("exceeds this backend's single-call prefill of 64 rows"), "{err}");
+        assert_eq!(e.admission().available(), before, "the over-long read reserves nothing");
+        assert!(!e.busy(), "the over-long read queues nothing");
+        let full = ScoreRequest { prompt: vec![1u32; 64], cache: false, all_rows: false };
+        e.decision_score_validate(&full, &DecisionScore::full(64)).unwrap();
         let ok = e
             .decision_score_submit(ScoreRequest { prompt: vec![1, 2, 3], cache: false, all_rows: false }, DecisionScore::full(3))
             .unwrap();
