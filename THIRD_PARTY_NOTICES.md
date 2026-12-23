@@ -298,6 +298,26 @@ SOFTWARE.
   (the block layout, the anchor position and the sampling positions), under the Apache License 2.0, Copyright contributors to the
   vLLM project. The behaviour is re-expressed in Python (the oracle), Rust and CUDA and no source is included; no vLLM code is
   imported or run. The draft (`openbmb/MiniCPM-V-4.7-35B-A3B-DSpark`) is Apache-2.0 by its model card.
+- Nemotron 3.5 Decision 8B YaRN tables and Llama-4 query gain (`crates/model/src/families/nemotron_decision/yarn.rs`,
+  `crates/cuda/src/decision_rope.rs`, `crates/cuda/csrc/decision_rope.cu`) re-express HuggingFace Transformers'
+  `models/rope_utils.py` (`_compute_yarn_parameters`; the same construction is also named `modeling_rope_utils.py` in
+  earlier Transformers trees) and `models/ministral3/modeling_ministral3.py` (`get_llama_4_attn_scale`), under the
+  Apache License 2.0, Copyright the HuggingFace Inc. team. The algorithms are re-expressed in Rust and CUDA and no
+  source is included.
+- Nemotron 3.5 Decision 8B prompt marking (`crates/model/src/families/nemotron_decision/prompt.rs`,
+  `crates/server/src/nemotron_decisions.rs`) re-expresses HuggingFace Transformers'
+  `utils/chat_template_utils.py` (`mark_control_tokens`, `encode_marked_chat`), under the Apache License 2.0,
+  Copyright the HuggingFace Inc. team. The split is re-expressed in Rust and no source is included.
+- Nemotron 3.5 Decision 8B activation quantizers (`crates/cuda/src/decision_glue.rs`, `crates/cuda/csrc/decision_glue.cu`)
+  re-express vLLM's static activation quantization (`scaled_fp8_quant` with a static scale, `scaled_fp4_quant`), under
+  the Apache License 2.0, Copyright contributors to the vLLM project. The arithmetic is re-expressed in Rust and CUDA
+  and no source is included; two exact fp32 divisions replace the NVFP4 kernel's approximate reciprocal.
+- Nemotron 3.5 Decision 8B request preparation (`crates/model/src/families/nemotron_decision/{prompt,mask,readout}.rs`,
+  `crates/server/src/nemotron_decisions.rs`) re-expresses the behaviour of `decision_utils.py` from
+  `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16` (and the matching NVFP4 repository), under the OpenMDW License
+  Agreement, version 1.1. The rules are re-expressed in Rust and no source is included. OpenMDW 1.1 is outside the
+  MIT / Apache-2.0 / BSD-3-Clause list in CONTRIBUTING.md section 8; maintainers are asked whether this
+  re-expression may land.
 
 ### PyTorch license text
 
@@ -425,6 +445,13 @@ weights. They keep the licence of the model they come from, not this repository'
   (<https://huggingface.co/tencent/Hy4-flash/blob/main/LICENSE>), which adds commercial terms for large model-as-a-service businesses. The
   licence text is reproduced verbatim in `crates/quant/testdata/hy_v4_flash/LICENSE.tencent-hy-1.0.txt`, and
   `crates/quant/testdata/hy_v4_flash/NOTICE.md` states for each file where it comes from and what was changed.
+- `testdata/nemotron_decision/` (`config.json`, `decision.json`, `decision_template.jinja`, `model.safetensors.header.json`): from
+  `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4` at revision `c6b695cf42f0130b159163e580d1af765c9fd804`, under the OpenMDW License
+  Agreement, version 1.1 (<https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4>). `config.json`, `decision.json` and
+  `decision_template.jinja` are unchanged; `model.safetensors.header.json` is the JSON header of `model.safetensors`, unchanged but for
+  its end, where six padding spaces are replaced by one newline. The licence text is reproduced verbatim in
+  `testdata/nemotron_decision/LICENSE.OpenMDW-1.1.txt`, and `testdata/nemotron_decision/README.md` states for each file where it
+  comes from and what was changed.
 
 ## Dev evals: datasets and graders (not included)
 
